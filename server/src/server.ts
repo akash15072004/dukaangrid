@@ -29,7 +29,7 @@ cloudinary.config({
 });
 
 const teamPhotoUpload = multer({
-  storage: multer.memoryStorage(),
+storage: (multer as any).memoryStorage(),
   limits: { fileSize: 3 * 1024 * 1024 },
   fileFilter: (_req: any, file: any, cb: any) => {
     const ext = path.extname(file.originalname).toLowerCase();
