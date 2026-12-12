@@ -4,6 +4,10 @@
     {
       "source": "/api/:path*",
       "destination": "https://dukaangrid.onrender.com/api/:path*"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
     }
   ]
 }
