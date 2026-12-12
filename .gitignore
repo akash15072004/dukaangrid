@@ -1,0 +1,20 @@
+
+# Dependencies and build files
+**/node_modules/
+**/dist/
+**/.vite/
+
+# Environment files
+**/.env
+**/.env.*
+!.env.example
+
+# Logs and system files
+*.log
+.DS_Store
+Thumbs.db
+
+# Private uploads - never commit
+**/private_uploads/
+**/team_uploads/
+**/uploads/
