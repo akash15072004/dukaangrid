@@ -8,6 +8,7 @@ import jwt from "jsonwebtoken";
 import {CorporateAdmin,CorporateContent,CorporateInquiry,CorporateActivity} from "./models";
 import {RecruitmentJob,JobApplication,RecruitmentInterview,RecruitmentOffer,RecruitmentEmailTemplate,RecruitmentEmailLog} from "./recruitmentModels";
 import multer from "multer";
+import { v2 as cloudinary } from "cloudinary";
 import nodemailer from "nodemailer";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,10 +22,24 @@ app.use(cors({origin:(process.env.CLIENT_URL||"http://localhost:5173").split(","
 app.use(express.json({limit:"2mb"}));
 const uploadRoot=path.resolve(process.env.RESUME_STORAGE_PATH||"./private_uploads");
 fs.mkdirSync(uploadRoot,{recursive:true});
-const teamPhotoRoot=path.resolve(process.env.TEAM_PHOTO_STORAGE_PATH||"./team_uploads");
-fs.mkdirSync(teamPhotoRoot,{recursive:true});
-app.use("/team-uploads",express.static(teamPhotoRoot,{index:false,maxAge:"7d",setHeaders:(res)=>{res.setHeader("X-Content-Type-Options","nosniff");}}));
-const teamPhotoUpload=multer({storage:multer.diskStorage({destination:(_req:any,_file:any,cb:any)=>cb(null,teamPhotoRoot),filename:(_req:any,file:any,cb:any)=>cb(null,crypto.randomUUID()+path.extname(file.originalname).toLowerCase())}),limits:{fileSize:3*1024*1024},fileFilter:(_req:any,file:any,cb:any)=>{const ext=path.extname(file.originalname).toLowerCase();const ok=[".jpg",".jpeg",".png",".webp",".gif"].includes(ext)&&["image/jpeg","image/png","image/webp","image/gif"].includes(file.mimetype);cb(ok?null:new Error("Upload a JPG, PNG, WEBP or GIF image."),ok);}});
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET
+});
+
+const teamPhotoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 3 * 1024 * 1024 },
+  fileFilter: (_req: any, file: any, cb: any) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const ok =
+      [".jpg", ".jpeg", ".png", ".webp", ".gif"].includes(ext) &&
+      ["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.mimetype);
+
+    cb(ok ? null : new Error("Upload a JPG, PNG, WEBP or GIF image."), ok);
+  }
+});
 const upload=multer({storage:multer.diskStorage({destination:(_req:any,_file:any,cb:any)=>cb(null,uploadRoot),filename:(_req:any,file:any,cb:any)=>cb(null,crypto.randomUUID()+path.extname(file.originalname).toLowerCase())}),limits:{fileSize:Number(process.env.MAX_RESUME_BYTES||5242880)},fileFilter:(_req:any,file:any,cb:any)=>{const ext=path.extname(file.originalname).toLowerCase();cb(null,[".pdf",".doc",".docx"].includes(ext)&&["application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document"].includes(file.mimetype));}});
 const mailer=()=>{if(!process.env.SMTP_HOST||!process.env.SMTP_USER||!process.env.SMTP_PASS) return null;return nodemailer.createTransport({host:process.env.SMTP_HOST,port:Number(process.env.SMTP_PORT||587),secure:process.env.SMTP_SECURE==="true",auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS}});};
 const makeSlug=(v:string)=>v.toLowerCase().trim().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
@@ -121,13 +136,69 @@ app.get("/api/admin/overview",auth,allow("founder","content_manager","marketing_
   ]);
   res.json({inquiries,newInquiries,services:(services?.value||[]).filter((x:any)=>x.active!==false).length,projects:(projects?.value||[]).filter((x:any)=>x.published).length,team:(team?.value||[]).filter((x:any)=>x.published).length});
 });
-app.post("/api/admin/team-photo",auth,allow("founder","content_manager","marketing_manager"),teamPhotoUpload.single("photo"),async(req:AdminRequest,res)=>{
-  if(!req.file) return res.status(400).json({message:"Choose a JPG, PNG, WEBP or GIF image (maximum 3 MB)."});
-  const publicApiUrl=(process.env.PUBLIC_API_URL||`${req.protocol}://${req.get("host")}`).replace(/\/$/,"");
-  const photoUrl=`${publicApiUrl}/team-uploads/${req.file.filename}`;
-  await log(req,"team_photo_uploaded","team_photo",req.file.filename,{size:req.file.size,mimetype:req.file.mimetype});
-  res.status(201).json({photoUrl,filename:req.file.filename});
-});
+app.post(
+  "/api/admin/team-photo",
+  auth,
+  allow("founder", "content_manager", "marketing_manager"),
+  teamPhotoUpload.single("photo"),
+  async (req: AdminRequest, res: Response) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({
+          message: "Choose a JPG, PNG, WEBP or GIF image (maximum 3 MB)."
+        });
+      }
+
+      const required = [
+        "CLOUDINARY_CLOUD_NAME",
+        "CLOUDINARY_API_KEY",
+        "CLOUDINARY_API_SECRET"
+      ];
+
+      if (required.some((key) => !process.env[key])) {
+        return res.status(503).json({
+          message: "Cloudinary storage is not configured."
+        });
+      }
+
+      const uploaded: any = await new Promise((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+          {
+            folder: "dukaangrid/team",
+            resource_type: "image"
+          },
+          (error, result) => {
+            if (error) reject(error);
+            else resolve(result);
+          }
+        );
+
+        stream.end(req.file!.buffer);
+      });
+
+      await log(
+        req,
+        "team_photo_uploaded",
+        "team_photo",
+        uploaded.public_id,
+        {
+          size: req.file.size,
+          mimetype: req.file.mimetype
+        }
+      );
+
+      return res.status(201).json({
+        photoUrl: uploaded.secure_url,
+        filename: uploaded.public_id
+      });
+    } catch (error) {
+      console.error("Cloudinary team photo upload failed:", error);
+      return res.status(500).json({
+        message: "Photo upload failed. Please try again."
+      });
+    }
+  }
+);
 app.get("/api/admin/content",auth,allow("founder","content_manager","marketing_manager","project_manager"),async(_req,res)=>{
   const docs=await CorporateContent.find().lean(); res.json(docs);
 });
